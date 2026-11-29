@@ -474,6 +474,80 @@ async function tratarRecebida(s, m) {
   anotar({ id: k.id, dir: 'chegou', estado: entregue ? 'recebida' : SUPERVISOR ? 'não chegou ao HA' : 'recebida' })
 }
 
+// Mensagens temporárias: a resposta precisa sair com o mesmo prazo da conversa, senão o WhatsApp mostra o aviso de que ela não vai se apagar.
+const ARQ_TEMPORARIAS = path.join(DADOS, 'temporarias.json')
+const temporarias = lerJson(ARQ_TEMPORARIAS, {})
+
+function chaveDaConversa(jid) {
+  const numero = soNumero(jid)
+  if (String(jid).endsWith('@lid')) return 'lid' + numero
+  return /^55\d{2}9\d{8}$/.test(numero) ? numero.slice(0, 4) + numero.slice(5) : numero
+}
+
+function aprenderTemporaria(m) {
+  const jid = m.key?.remoteJid || ''
+  if (!jid || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return
+  const c = m.message?.ephemeralMessage?.message || m.message
+  if (!c) return
+  let prazo
+  if (c.protocolMessage) {
+    if (Number(c.protocolMessage.type) !== 3) return // 3 = ligou ou desligou as temporárias
+    prazo = Number(c.protocolMessage.ephemeralExpiration || 0)
+  } else {
+    const parte = c.extendedTextMessage || c.imageMessage || c.audioMessage || c.videoMessage || c.documentMessage
+    if (!parte && !c.conversation) return
+    prazo = Number(parte?.contextInfo?.expiration || 0)
+  }
+  let mudou = false
+  for (const j of [jid, m.key.remoteJidAlt]) {
+    if (!j) continue
+    const chave = chaveDaConversa(j)
+    if ((temporarias[chave] || 0) === prazo) continue
+    if (prazo > 0) temporarias[chave] = prazo
+    else delete temporarias[chave]
+    mudou = true
+  }
+  if (mudou) gravarJson(ARQ_TEMPORARIAS, temporarias)
+}
+
+// Quem ativa a "conversa restrita" manda a mensagem sem conteúdo para aparelhos vinculados (sender_drop).
+const ARQ_RESTRITAS = path.join(DADOS, 'restritas.json')
+const restritas = lerJson(ARQ_RESTRITAS, [])
+const INTERVALO_RESTRITA = 6 * 3600000
+const TEXTO_RESTRITA = '⚠️ Sua mensagem chegou *sem o texto* no meu atendimento automático.\n\n'
+  + 'Isso acontece quando a opção *conversa restrita* está ativada nesta conversa. '
+  + 'Desmarque essa opção nas configurações da conversa no WhatsApp e mande a mensagem de novo.'
+
+async function tratarRestrita(s, no) {
+  const partes = Array.isArray(no?.content) ? no.content : []
+  if (!partes.some(p => p?.tag === 'unavailable' && p?.attrs?.type === 'sender_drop')) return
+  const a = no.attrs || {}
+  const origem = a.from || ''
+  if (a.recipient || origem.endsWith('@g.us') || origem.endsWith('@broadcast') || origem.endsWith('@newsletter')) return
+  const jid = a.sender_pn || (await numeroReal(s, origem))
+  if (!jid || jid.endsWith('@lid')) return
+  const numero = soNumero(jid)
+  if (!numero || numero === estado.numero) return
+  let caso = restritas.find(r => r.numero === numero)
+  if (!caso) {
+    caso = { numero, nome: '', vezes: 0, avisadoEm: 0 }
+    restritas.push(caso)
+  }
+  caso.nome = a.notify || caso.nome
+  caso.em = Date.now()
+  caso.vezes++
+  const avisar = Date.now() - caso.avisadoEm >= INTERVALO_RESTRITA
+  if (avisar) {
+    caso.avisadoEm = Date.now()
+    enfileirar({ tipo: 'texto', destino: numero + '@s.whatsapp.net', texto: TEXTO_RESTRITA })
+  }
+  restritas.sort((x, y) => y.em - x.em)
+  if (restritas.length > 30) restritas.length = 30
+  gravarJson(ARQ_RESTRITAS, restritas)
+  registro('conversa restrita detectada, final', numero.slice(-4))
+  await dispararEvento('whatsapp_restricted_chat', { sender_number: numero, sender_name: caso.nome, count: caso.vezes, warned: avisar, session_id: 'default' })
+}
+
 function apagarSessao() {
   fs.rmSync(AUTH, { recursive: true, force: true })
   fs.mkdirSync(AUTH, { recursive: true })
@@ -508,6 +582,14 @@ async function conectar() {
     getMessage: async chave => enviadas.get(chave.id)
   })
   sock = s
+  const enviarDoZap = s.sendMessage.bind(s)
+  s.sendMessage = (jid, conteudo, opcoesEnvio) => {
+    const prazo = temporarias[chaveDaConversa(jid)] || 0
+    return enviarDoZap(jid, conteudo, prazo > 0 ? { ...opcoesEnvio, ephemeralExpiration: prazo } : opcoesEnvio)
+  }
+  s.ws.on('CB:message', no => {
+    if (s === sock) tratarRestrita(s, no).catch(e => registro('erro na conversa restrita', e?.message || e))
+  })
   s.ev.on('creds.update', saveCreds)
   s.ws.on('CB:ack,class:message', no => {
     if (s === sock && no?.attrs?.id) confirmar(no.attrs.id, no.attrs.error)
@@ -550,7 +632,9 @@ async function conectar() {
     }
   })
   s.ev.on('messages.upsert', ({ messages, type }) => {
-    if (s !== sock || type !== 'notify') return
+    if (s !== sock) return
+    for (const m of messages) aprenderTemporaria(m)
+    if (type !== 'notify') return
     for (const m of messages) tratarRecebida(s, m).catch(e => registro('erro ao tratar recebida', e?.message || e))
   })
   s.ev.on('messages.update', atualizacoes => {
@@ -699,7 +783,8 @@ http
           codigo: estado.codigo,
           ultimoErro: estado.ultimoErro,
           integracaoAtualizada: !!estado.integracaoVersao && estado.integracaoCarregada !== estado.integracaoVersao && (!!estado.integracaoCarregada || Date.now() - INICIO > 90000),
-          historico
+          historico,
+          restritas
         })
       }
       if (req.method === 'POST' && rota === '/api/parear') {

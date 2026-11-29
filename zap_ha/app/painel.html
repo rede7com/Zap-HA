@@ -95,6 +95,12 @@ td.msg { word-break: break-word; min-width: 180px; }
     <p class="fraco" id="vazio">Nenhuma mensagem desde que o add-on iniciou.</p>
   </section>
 
+  <section>
+    <h2>Alguém manda mensagem e não chega?</h2>
+    <p class="fraco">Se a pessoa ativar a <strong>conversa restrita</strong> no WhatsApp, a mensagem chega sem o texto: o celular recebe, mas o Zap-HA não. Ela precisa desmarcar essa opção nas configurações da conversa. Quem estiver assim recebe essa orientação automaticamente (no máximo uma vez a cada 6 horas) e o evento <code>whatsapp_restricted_chat</code> é disparado no Home Assistant.</p>
+    <ul id="restritas" class="ruim"></ul>
+  </section>
+
   <section id="sairbloco" hidden>
     <h2>Trocar de número</h2>
     <p class="fraco">Desconecta este aparelho do WhatsApp e volta para a tela de pareamento.</p>
@@ -135,6 +141,11 @@ async function atualizar() {
   el('parear').hidden = !pareando
   el('ligado').hidden = !ligado
   el('sairbloco').hidden = pareando
+  el('restritas').replaceChildren(...(e.restritas || []).map(r => {
+    const li = document.createElement('li')
+    li.textContent = '⚠️ ' + (r.nome ? r.nome + ' · ' : '') + '+' + r.numero + ' · última em ' + new Date(r.em).toLocaleString('pt-BR') + ' (' + r.vezes + 'x)'
+    return li
+  }))
   el('qr').hidden = !e.qr
   el('semqr').hidden = !!e.qr
   if (e.qr) el('qr').src = e.qr

@@ -12,6 +12,10 @@ Ao iniciar, o add-on copia a integração `whatsapp` para `custom_components`, a
 
 `whatsapp.send_message` (target, message), `whatsapp.send_audio` (target, url, ptt), `whatsapp.send_image` (target, url, caption) e `whatsapp.send_document` (target, url, file_name, mimetype, message). O destino é um número com DDI e DDD ou o id de um grupo.
 
+## Mensagens temporárias e conversa restrita
+
+Respostas saem com o mesmo prazo das mensagens temporárias da conversa. Quem escreve com a conversa restrita ativada recebe a orientação para desativar; o painel lista os casos e o evento `whatsapp_restricted_chat` é disparado.
+
 ## Eventos e sensor
 
 `whatsapp_message_received` traz content, from, sender, sender_number, sender_name, is_group, media_url, media_type, caption, raw e session_id. A mídia recebida fica em `http://<ha>:8066/media/<arquivo>` por sete dias. `whatsapp_message_sent` confirma cada envio aceito pelo servidor. O `binary_sensor.whatsapp_<numero>` indica se a conexão está de pé.
