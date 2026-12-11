@@ -14,6 +14,8 @@ Ao iniciar, o add-on copia a integração `whatsapp` para `custom_components`, a
 
 ## Mensagens temporárias e conversa restrita
 
+Histórico sob demanda (1.2.0): `POST /historico` (porta 8066, com o token) com `{jid, desde: "AAAA-MM-DD", ancora: {id, fromMe, timestamp}}` pede ao celular as mensagens antigas da conversa, de 50 em 50, e dispara cada uma como evento `whatsapp_history_message`, com os mesmos dados do `whatsapp_message_received` e sem baixar mídia.
+
 Respostas saem com o mesmo prazo das mensagens temporárias da conversa. Quem escreve com a conversa restrita ativada recebe a orientação para desativar; o painel lista os casos e o evento `whatsapp_restricted_chat` é disparado.
 
 ## Eventos e sensor

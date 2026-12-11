@@ -394,6 +394,22 @@ async function numeroReal(s, jid, alt) {
 }
 
 async function tratarRecebida(s, m) {
+  const dados = await montarDados(s, m, false)
+  if (!dados) return
+  const k = m.key || {}
+  anotar({
+    id: k.id,
+    dir: 'chegou',
+    com: k.fromMe ? 'eu → ' + soNumero(dados.recipient || dados.from) : (m.pushName || soNumero(dados.sender)) + (dados.is_group ? ' (grupo)' : ''),
+    texto: dados.content || '[' + dados.media_type + ']',
+    estado: 'recebida'
+  })
+  const entregue = await dispararEvento('whatsapp_message_received', dados)
+  anotar({ id: k.id, dir: 'chegou', estado: entregue ? 'recebida' : SUPERVISOR ? 'não chegou ao HA' : 'recebida' })
+}
+
+// Monta os dados do evento a partir da mensagem do Baileys. semMidia: não baixa o arquivo (histórico).
+async function montarDados(s, m, semMidia) {
   const k = m.key || {}
   const chat = k.remoteJid || ''
   if (!chat || chat.endsWith('@broadcast') || chat.endsWith('@newsletter')) return
@@ -411,10 +427,10 @@ async function tratarRecebida(s, m) {
     c.listResponseMessage?.title ||
     c.templateButtonReplyMessage?.selectedDisplayText ||
     ''
-  if (!texto && !midia) return
+  if (!texto && !midia) return null
   let mediaUrl = null
   let mediaPath = null
-  if (midia) {
+  if (midia && !semMidia) {
     try {
       const dados = await downloadMediaMessage(m, 'buffer', {}, { logger: log, reuploadRequest: s.updateMediaMessage })
       const nome = String(k.id).replace(/[^\w-]/g, '') + extensao(midia.mimetype, midia.fileName)
@@ -463,15 +479,65 @@ async function tratarRecebida(s, m) {
       recipient_number: soNumero(conversa)
     })
   }
-  anotar({
-    id: k.id,
-    dir: 'chegou',
-    com: k.fromMe ? 'eu → ' + soNumero(conversa) : (m.pushName || soNumero(pessoa)) + (grupo ? ' (grupo)' : ''),
-    texto: texto || '[' + TIPOS_MIDIA[tipoMidia] + ']',
-    estado: 'recebida'
-  })
-  const entregue = await dispararEvento('whatsapp_message_received', dados)
-  anotar({ id: k.id, dir: 'chegou', estado: entregue ? 'recebida' : SUPERVISOR ? 'não chegou ao HA' : 'recebida' })
+  return dados
+}
+
+// Histórico sob demanda: POST /historico pede ao celular as mensagens antigas de uma conversa, de 50 em 50,
+// até a data pedida. Cada mensagem vira o evento whatsapp_history_message (mesmos dados do whatsapp_message_received,
+// sem baixar mídia), para uma automação recuperar o que não chegou na hora.
+const pedidosHistorico = new Map()
+
+function segundos(ts) {
+  if (ts && typeof ts === 'object') return Number(ts.low ?? ts.toNumber?.() ?? 0)
+  return Number(ts || 0)
+}
+
+async function tratarHistorico(s, mensagens) {
+  for (const m of mensagens) {
+    const jid = m.key?.remoteJid || ''
+    const p = pedidosHistorico.get(jid)
+    if (!p) continue
+    const ts = segundos(m.messageTimestamp)
+    p.recebidas++
+    if (ts && (!p.maisAntiga || ts < p.maisAntiga.ts)) p.maisAntiga = { key: m.key, ts }
+    if (p.vistos.has(m.key.id)) continue
+    p.vistos.add(m.key.id)
+    if (ts * 1000 < p.desde || !m.message) continue
+    const dados = await montarDados(s, m, true).catch(() => null)
+    if (!dados) continue
+    dados.history = true
+    if (await dispararEvento('whatsapp_history_message', dados)) p.emitidas++
+  }
+  for (const p of pedidosHistorico.values()) p.avisar?.()
+}
+
+async function buscarHistorico(corpo) {
+  const s = sock
+  if (!s || estado.conexao !== 'conectado') throw new Definitivo('WhatsApp desconectado')
+  const jid = String(corpo.jid || '')
+  const a = corpo.ancora || {}
+  const desde = Date.parse(String(corpo.desde || ''))
+  if (!jid || !a.id || !a.timestamp || Number.isNaN(desde)) throw new Definitivo('informe jid, desde (AAAA-MM-DD) e ancora {id, fromMe, timestamp}')
+  if (pedidosHistorico.has(jid)) throw new Definitivo('já há um pedido de histórico desta conversa em andamento')
+  const max = Math.min(Number(corpo.max || 1000), 3000)
+  const p = { desde, vistos: new Set(), recebidas: 0, emitidas: 0, maisAntiga: { key: { remoteJid: jid, fromMe: !!a.fromMe, id: a.id }, ts: Number(a.timestamp) }, avisar: null }
+  pedidosHistorico.set(jid, p)
+  let lotes = 0
+  try {
+    while (lotes < 60 && p.recebidas < max && p.maisAntiga.ts * 1000 > desde) {
+      const antes = p.recebidas
+      const chegou = new Promise(r => { p.avisar = r })
+      await s.fetchMessageHistory(50, p.maisAntiga.key, p.maisAntiga.ts * 1000)
+      lotes++
+      await Promise.race([chegou, pausa(60000)])
+      await pausa(1500) // o lote pode vir em mais de um pedaço
+      if (p.recebidas === antes) break // o celular não mandou mais nada
+    }
+  } finally {
+    pedidosHistorico.delete(jid)
+  }
+  registro('histórico sob demanda', jid, 'lotes', lotes, 'recebidas', p.recebidas, 'eventos', p.emitidas)
+  return { ok: true, lotes, recebidas: p.recebidas, eventos: p.emitidas, maisAntiga: p.maisAntiga.ts ? new Date(p.maisAntiga.ts * 1000).toISOString() : null }
 }
 
 // Mensagens temporárias: a resposta precisa sair com o mesmo prazo da conversa, senão o WhatsApp mostra o aviso de que ela não vai se apagar.
@@ -637,6 +703,9 @@ async function conectar() {
     if (type !== 'notify') return
     for (const m of messages) tratarRecebida(s, m).catch(e => registro('erro ao tratar recebida', e?.message || e))
   })
+  s.ev.on('messaging-history.set', ({ messages }) => {
+    if (s === sock && pedidosHistorico.size) tratarHistorico(s, messages || []).catch(e => registro('erro no histórico', e?.message || e))
+  })
   s.ev.on('messages.update', atualizacoes => {
     if (s !== sock) return
     for (const { key, update } of atualizacoes) {
@@ -758,6 +827,9 @@ http
       if (req.method === 'GET' && rota === '/status') {
         estado.integracaoCarregada = String(req.headers['x-zap-integracao'] || '')
         return responder(res, 200, situacao())
+      }
+      if (req.method === 'POST' && rota === '/historico') {
+        return responder(res, 200, await buscarHistorico(await lerCorpo(req)))
       }
       if (req.method === 'POST' && rota === '/enviar') {
         const r = await enviarEEsperar(await lerCorpo(req))
