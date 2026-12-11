@@ -1,6 +1,6 @@
 {
   "name": "zap-ha",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "WhatsApp para o Home Assistant (Baileys)",
   "type": "module",

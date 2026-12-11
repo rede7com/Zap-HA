@@ -529,7 +529,7 @@ async function buscarHistorico(corpo) {
       const chegou = new Promise(r => { p.avisar = r })
       await s.fetchMessageHistory(50, p.maisAntiga.key, p.maisAntiga.ts * 1000)
       lotes++
-      await Promise.race([chegou, pausa(60000)])
+      await Promise.race([chegou, pausa(lotes === 1 ? 180000 : 60000)]) // o primeiro lote pode demorar: o celular precisa estar ligado
       await pausa(1500) // o lote pode vir em mais de um pedaço
       if (p.recebidas === antes) break // o celular não mandou mais nada
     }
@@ -703,8 +703,12 @@ async function conectar() {
     if (type !== 'notify') return
     for (const m of messages) tratarRecebida(s, m).catch(e => registro('erro ao tratar recebida', e?.message || e))
   })
-  s.ev.on('messaging-history.set', ({ messages }) => {
-    if (s === sock && pedidosHistorico.size) tratarHistorico(s, messages || []).catch(e => registro('erro no histórico', e?.message || e))
+  s.ev.on('messaging-history.set', ({ messages, syncType }) => {
+    if (s !== sock || !pedidosHistorico.size) return
+    const porConversa = {}
+    for (const m of messages || []) porConversa[m.key?.remoteJid] = (porConversa[m.key?.remoteJid] || 0) + 1
+    registro('histórico chegou', 'tipo', syncType, JSON.stringify(porConversa))
+    tratarHistorico(s, messages || []).catch(e => registro('erro no histórico', e?.message || e))
   })
   s.ev.on('messages.update', atualizacoes => {
     if (s !== sock) return
