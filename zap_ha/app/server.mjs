@@ -12,7 +12,8 @@ import {
   downloadMediaMessage,
   BufferJSON,
   normalizeMessageContent,
-  generateMessageIDV2
+  generateMessageIDV2,
+  proto
 } from '@whiskeysockets/baileys'
 
 const AQUI = path.dirname(new URL(import.meta.url).pathname)
@@ -511,6 +512,30 @@ async function tratarHistorico(s, mensagens) {
   for (const p of pedidosHistorico.values()) p.avisar?.()
 }
 
+// Captura: deixa a conversa marcada por alguns minutos; o histórico que o celular mandar nesse tempo
+// (por exemplo ao parear de novo) vira evento whatsapp_history_message.
+function capturarHistorico(corpo) {
+  const jid = String(corpo.jid || '')
+  const desde = Date.parse(String(corpo.desde || ''))
+  if (!jid || Number.isNaN(desde)) throw new Definitivo('informe jid e desde (AAAA-MM-DD)')
+  const minutos = Math.min(Math.max(Number(corpo.minutos || 30), 1), 120)
+  const antigo = pedidosHistorico.get(jid)
+  if (antigo?.fimCaptura) clearTimeout(antigo.fimCaptura)
+  const p = antigo || { desde, vistos: new Set(), recebidas: 0, emitidas: 0, maisAntiga: null, avisar: null }
+  p.desde = desde
+  p.fimCaptura = setTimeout(() => {
+    pedidosHistorico.delete(jid)
+    registro('captura de histórico encerrada', jid, 'recebidas', p.recebidas, 'eventos', p.emitidas)
+  }, minutos * 60000)
+  pedidosHistorico.set(jid, p)
+  registro('captura de histórico ligada', jid, 'por', minutos, 'min')
+  return { ok: true, minutos }
+}
+
+function situacaoCaptura() {
+  return [...pedidosHistorico.entries()].map(([jid, p]) => ({ jid, recebidas: p.recebidas, eventos: p.emitidas, maisAntiga: p.maisAntiga?.ts ? new Date(p.maisAntiga.ts * 1000).toISOString() : null }))
+}
+
 async function buscarHistorico(corpo) {
   const s = sock
   if (!s || estado.conexao !== 'conectado') throw new Definitivo('WhatsApp desconectado')
@@ -645,7 +670,9 @@ async function conectar() {
     logger: log,
     version,
     markOnlineOnConnect: false,
-    getMessage: async chave => enviadas.get(chave.id)
+    getMessage: async chave => enviadas.get(chave.id),
+    // com captura de histórico ligada, aceita também o lote do histórico completo (FULL), que o padrão descarta
+    shouldSyncHistoryMessage: ({ syncType }) => pedidosHistorico.size > 0 || syncType !== proto.HistorySync.HistorySyncType.FULL
   })
   sock = s
   const enviarDoZap = s.sendMessage.bind(s)
@@ -831,6 +858,12 @@ http
       if (req.method === 'GET' && rota === '/status') {
         estado.integracaoCarregada = String(req.headers['x-zap-integracao'] || '')
         return responder(res, 200, situacao())
+      }
+      if (req.method === 'POST' && rota === '/historico/captura') {
+        return responder(res, 200, capturarHistorico(await lerCorpo(req)))
+      }
+      if (req.method === 'GET' && rota === '/historico/captura') {
+        return responder(res, 200, { ok: true, capturas: situacaoCaptura() })
       }
       if (req.method === 'POST' && rota === '/historico') {
         return responder(res, 200, await buscarHistorico(await lerCorpo(req)))
