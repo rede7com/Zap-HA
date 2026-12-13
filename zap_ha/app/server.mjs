@@ -668,19 +668,6 @@ function apagarSessao() {
   fs.mkdirSync(AUTH, { recursive: true })
 }
 
-function reiniciarProcesso() {
-  const arquivo = path.join(DADOS, 'reinicio.json')
-  const ultimo = Number(lerJson(arquivo, {}).em) || 0
-  if (Date.now() - ultimo < 300000) return false
-  try {
-    gravarJson(arquivo, { em: Date.now() })
-    salvarFila()
-  } catch {}
-  registro('sessão ruim (500): reiniciando o processo inteiro')
-  setTimeout(() => process.exit(1), 500)
-  return true
-}
-
 function agendar(ms) {
   clearTimeout(religar)
   religar = setTimeout(() => conectar().catch(e => {
@@ -757,7 +744,6 @@ async function conectar() {
       }
       estado.conexao = state.creds.registered || state.creds.me ? 'reconectando' : 'aguardando_pareamento'
       if (codigo === DisconnectReason.restartRequired) return agendar(500)
-      if (codigo === DisconnectReason.badSession && reiniciarProcesso()) return
       tentativa++
       agendar(codigo === DisconnectReason.connectionReplaced ? 30000 : tentativa <= 3 ? 3000 : Math.min(30000, 3000 * 2 ** (tentativa - 3)))
     }
