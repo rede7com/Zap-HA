@@ -727,6 +727,7 @@ async function conectar() {
   s.ev.on('messages.upsert', ({ messages, type }) => {
     if (s !== sock) return
     for (const m of messages) aprenderTemporaria(m)
+    for (const m of messages) registro('upsert', type, m.key?.fromMe ? 'minha' : 'recebida', (m.key?.remoteJid || '').split('@')[1] || '?', Object.keys(m.message || {}).join(','))
     if (type !== 'notify') return
     for (const m of messages) tratarRecebida(s, m).catch(e => registro('erro ao tratar recebida', e?.message || e))
   })
