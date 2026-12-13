@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
 import crypto from 'node:crypto'
+import util from 'node:util'
 import pino from 'pino'
 import QRCode from 'qrcode'
 import {
@@ -29,8 +30,31 @@ const MIDIA = path.join(DADOS, 'media')
 const ESPERA_CONFIRMACAO = 30000
 const MAX_TENTATIVAS = 3
 
-const log = pino({ level: process.env.ZAP_LOG || 'warn' })
-const registro = (...a) => console.log(new Date().toISOString(), ...a)
+const ARQUIVO_LOG = path.join(DADOS, 'zap.log')
+const LIMITE_LOG = 2 * 1024 * 1024
+
+function gravarLog(linha) {
+  try {
+    if (fs.existsSync(ARQUIVO_LOG) && fs.statSync(ARQUIVO_LOG).size > LIMITE_LOG) fs.renameSync(ARQUIVO_LOG, ARQUIVO_LOG + '.1')
+    fs.appendFileSync(ARQUIVO_LOG, linha + '\n', { mode: 0o600 })
+  } catch {}
+}
+
+const log = pino(
+  { level: process.env.ZAP_LOG || 'warn' },
+  {
+    write(msg) {
+      process.stdout.write(msg)
+      gravarLog(String(msg).trimEnd())
+    }
+  }
+)
+
+const registro = (...a) => {
+  const linha = [new Date().toISOString(), ...a.map(x => (typeof x === 'string' ? x : util.inspect(x, { breakLength: Infinity })))].join(' ')
+  console.log(linha)
+  gravarLog(linha)
+}
 
 function lerJson(arquivo, padrao, reviver) {
   try {
@@ -644,6 +668,19 @@ function apagarSessao() {
   fs.mkdirSync(AUTH, { recursive: true })
 }
 
+function reiniciarProcesso() {
+  const arquivo = path.join(DADOS, 'reinicio.json')
+  const ultimo = Number(lerJson(arquivo, {}).em) || 0
+  if (Date.now() - ultimo < 300000) return false
+  try {
+    gravarJson(arquivo, { em: Date.now() })
+    salvarFila()
+  } catch {}
+  registro('sessão ruim (500): reiniciando o processo inteiro')
+  setTimeout(() => process.exit(1), 500)
+  return true
+}
+
 function agendar(ms) {
   clearTimeout(religar)
   religar = setTimeout(() => conectar().catch(e => {
@@ -720,6 +757,7 @@ async function conectar() {
       }
       estado.conexao = state.creds.registered || state.creds.me ? 'reconectando' : 'aguardando_pareamento'
       if (codigo === DisconnectReason.restartRequired) return agendar(500)
+      if (codigo === DisconnectReason.badSession && reiniciarProcesso()) return
       tentativa++
       agendar(codigo === DisconnectReason.connectionReplaced ? 30000 : tentativa <= 3 ? 3000 : Math.min(30000, 3000 * 2 ** (tentativa - 3)))
     }
